@@ -14,3 +14,4 @@ include:
     file: '/mirror/specified_branch_to_github.yml'
     rules:
       - if: '$CI_PIPELINE_SOURCE != "web" && $CI_PIPELINE_SOURCE != "schedule"'
+      

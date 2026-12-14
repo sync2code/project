@@ -9,9 +9,8 @@ include:
     rules:
       - if: '$CI_PIPELINE_SOURCE == "web"'
       - if: '$CI_PIPELINE_SOURCE == "schedule"'
-  # 2️⃣ 其他情况（push、merge_request_event、trigger等） => 默认用 specified_branch_to_github.yml
+  # 2️⃣ 其他情况（push、merge_request_event、trigger等） => 默认用 specified_branch_to_github.yml 
   - project: 'tz-test/ci-templates'
     file: '/mirror/specified_branch_to_github.yml'
     rules:
       - if: '$CI_PIPELINE_SOURCE != "web" && $CI_PIPELINE_SOURCE != "schedule"'
-    

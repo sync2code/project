@@ -1,5 +1,16 @@
 stages:
-  - code_sync
-include: #引用项目
-  - project: 'tz-test/ci-templates'
-    file: '/mirror/github_sync_ssh.yml'
+- code_sync
+include:
+- project: tz-test/ci-templates
+  file: /mirror/github_sync_ssh.yml
+  ref: 376c9beae36f29723393a51cef63a3b2adc4fb5f
+workflow:
+  auto_cancel:
+    on_new_commit: none
+
+sync_tag_to_github:
+  interruptible: false
+  before_script:
+    - !reference [.github_app_token_functions, before_script]
+    - echo REGRESSION_SOURCE_GATE
+    - sleep 30

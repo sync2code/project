@@ -1,0 +1,149 @@
+# ============================================================================
+# GitHub App Token Helper Functions for GitLab CI
+# ============================================================================
+#
+# 用途: 在GitLab CI中获取GitHub App Installation Token
+# 认证方式: HMAC-SHA256 (通过 GITHUB_APP_TOKEN_HMAC_SECRET)
+#
+# 使用方法 (.gitlab-ci.yml):
+#   include:
+#     - local: 'ci-templates/mirror/github_app_token_common.yml'
+#
+#   my_job:
+#     extends: .github_app_token_functions
+#     script:
+#       - setup_github_auth "https://github.com/owner/repo.git" "main" "clone"   # 默认 app_token
+#       - git clone "$AUTH_GITHUB_URL"
+#
+#   # 切换为 SSH 模式（在 GitLab CI Variables 中设置 GITHUB_AUTH_METHOD=ssh）
+#
+# 鉴权方式选择 (GITHUB_AUTH_METHOD):
+#   ssh       (默认) — 使用个人 SSH 私钥 (需要 GITHUB_SSH_PRIVATE_KEY)
+#   app_token        — 使用 GitHub App installation token
+#
+# 必需环境变量 (app_token 模式):
+#   GITHUB_APP_TOKEN_SERVICE_URL       - Token服务地址 (e.g., http://api-host/api/github/installation-token)
+#   GITHUB_APP_TOKEN_HMAC_SECRET       - HMAC-SHA256共享密钥 [Masked] [Protected]
+#                                        生成: openssl rand -base64 32
+#
+# 必需环境变量 (ssh 模式):
+#   GITHUB_SSH_PRIVATE_KEY             - Base64 编码的 SSH 私钥 [Masked] [Protected]
+#
+# 可选环境变量:
+#   GITHUB_AUTH_METHOD                 - 认证方式: "ssh" (默认) 或 "app_token"
+#   GITHUB_APP_TOKEN_SERVICE_TIMEOUT   - 超时时间,单位秒 (default: 10, 仅 app_token 模式)
+#
+# 输出变量 (供后续step使用，两种模式均导出):
+#   AUTH_GITHUB_URL                    - app_token: 带 token 的 HTTPS URL; ssh: git@github.com SSH URL
+#   INSTALLATION_TOKEN                 - Installation Token值 (仅 app_token 模式)
+#   TOKEN_RESPONSE                     - 原始API响应JSON (仅 app_token 模式)
+#
+# ============================================================================
+
+.github_app_token_functions:
+  before_script:
+    - |
+      #从GITHUB_GIT_URL中提取owner/repo信息，并规范化为HTTPS URL格式
+      normalize_github_https_url() {
+        case "$1" in
+          git@github.com:*) printf 'https://github.com/%s\n' "${1#git@github.com:}" ;;
+          ssh://git@github.com/*) printf 'https://github.com/%s\n' "${1#ssh://git@github.com/}" ;;
+          https://github.com/*) printf '%s\n' "$1" ;;
+          *) echo "ERROR: unsupported GITHUB_GIT_URL format: $1"; exit 1 ;;
+        esac
+      }
+
+      # 从GITHUB_GIT_URL中解析出owner和repo，并导出相关环境变量
+      parse_github_repo_context() {
+        GITHUB_HTTPS_URL="$(normalize_github_https_url "$1")"
+        GITHUB_REPO_PATH="${GITHUB_HTTPS_URL#https://github.com/}"
+        GITHUB_REPO_PATH="${GITHUB_REPO_PATH%.git}"
+        GITHUB_REPO_OWNER="${GITHUB_REPO_PATH%%/*}"
+        GITHUB_REPO_NAME="${GITHUB_REPO_PATH#*/}"
+        if [ -z "$GITHUB_REPO_OWNER" ] || [ -z "$GITHUB_REPO_NAME" ] || [ "$GITHUB_REPO_NAME" = "$GITHUB_REPO_PATH" ]; then
+          echo "ERROR: failed to parse owner/repo from GITHUB_GIT_URL"; exit 1
+        fi
+        export GITHUB_HTTPS_URL GITHUB_REPO_OWNER GITHUB_REPO_NAME
+      }
+
+      # 从JSON字符串中提取指定字段的值（字符串或数字）
+      extract_json_string_field() {
+        printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+      }
+
+      # 从JSON字符串中提取指定字段的值（数字）
+      extract_json_number_field() {
+        printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1
+      }
+
+      # 生成HMAC-SHA256签名
+      generate_hmac_signature() {
+        local timestamp=$1; local owner=$2; local repo=$3; local secret=$4
+        local message="${timestamp}|${owner}|${repo}"
+        echo -n "$message" | openssl dgst -sha256 -hmac "$secret" -binary | base64 | tr -d '\n'
+      }
+
+      # 获取GitHub App Installation Token并设置AUTH_GITHUB_URL
+      setup_github_app_auth() {
+        if [ "$#" -ne 3 ]; then echo "ERROR: setup_github_app_auth requires github_url, ref, operation"; exit 1; fi
+        if [ -z "${GITHUB_APP_TOKEN_SERVICE_URL:-}" ]; then echo "ERROR: GITHUB_APP_TOKEN_SERVICE_URL is required"; exit 1; fi
+        if [ -z "${GITHUB_APP_TOKEN_HMAC_SECRET:-}" ]; then echo "ERROR: GITHUB_APP_TOKEN_HMAC_SECRET is required"; exit 1; fi
+        parse_github_repo_context "$1"
+        GITHUB_TARGET_REF="$2"; GITHUB_OPERATION="$3"
+        TIMESTAMP=$(date +%s)
+        HMAC_SIGNATURE=$(generate_hmac_signature "$TIMESTAMP" "$GITHUB_REPO_OWNER" "$GITHUB_REPO_NAME" "$GITHUB_APP_TOKEN_HMAC_SECRET")
+        TOKEN_RESPONSE=$(curl --silent --show-error --fail --connect-timeout "${GITHUB_APP_TOKEN_SERVICE_TIMEOUT:-10}" --max-time "${GITHUB_APP_TOKEN_SERVICE_TIMEOUT:-10}" -H "Authorization: HMAC ${TIMESTAMP},${HMAC_SIGNATURE}" "$GITHUB_APP_TOKEN_SERVICE_URL?owner=$GITHUB_REPO_OWNER&repo=$GITHUB_REPO_NAME")
+        TOKEN_CODE="$(extract_json_number_field "$TOKEN_RESPONSE" code)"
+        INSTALLATION_TOKEN="$(extract_json_string_field "$TOKEN_RESPONSE" token)"
+        TOKEN_MESSAGE="$(extract_json_string_field "$TOKEN_RESPONSE" message)"
+        if [ "$TOKEN_CODE" != "0" ] || [ -z "$INSTALLATION_TOKEN" ]; then
+          echo "ERROR: failed to fetch GitHub installation token: ${TOKEN_MESSAGE:-unknown error}"; echo "Response: $TOKEN_RESPONSE"; exit 1
+        fi
+        AUTH_GITHUB_URL="$(printf '%s' "$GITHUB_HTTPS_URL" | sed "s#^https://#https://x-access-token:${INSTALLATION_TOKEN}@#")"
+        export AUTH_GITHUB_URL INSTALLATION_TOKEN TOKEN_RESPONSE
+        echo "✓ Successfully obtained GitHub installation token (expires: $(extract_json_string_field "$TOKEN_RESPONSE" expires_at))"
+      }
+
+      # 配置GitHub SSH认证
+      _setup_github_ssh_auth() {
+        if [ -z "${GITHUB_SSH_PRIVATE_KEY:-}" ]; then echo "ERROR: GITHUB_SSH_PRIVATE_KEY is required for ssh auth mode"; exit 1; fi
+        mkdir -p ~/.ssh; chmod 700 ~/.ssh
+        echo "$GITHUB_SSH_PRIVATE_KEY" | base64 -d > ~/.ssh/github_app_key; chmod 600 ~/.ssh/github_app_key
+        {
+          echo "Host github.com"
+          echo "  HostName ssh.github.com"
+          echo "  User git"
+          echo "  Port 443"
+          echo "  IdentityFile ~/.ssh/github_app_key"
+          echo "  StrictHostKeyChecking yes"
+          echo "  UserKnownHostsFile ~/.ssh/github_known_hosts"
+        } >> ~/.ssh/config
+        chmod 600 ~/.ssh/config
+        ssh-keyscan -p 443 ssh.github.com > ~/.ssh/github_known_hosts
+        chmod 600 ~/.ssh/github_known_hosts
+        export GIT_SSH_COMMAND="ssh -i ~/.ssh/github_app_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/github_known_hosts"
+        case "$1" in
+          https://github.com/*) AUTH_GITHUB_URL="git@github.com:${1#https://github.com/}" ;;
+          *) AUTH_GITHUB_URL="$1" ;;
+        esac
+        export AUTH_GITHUB_URL
+        echo "✓ GitHub SSH key configured (GITHUB_AUTH_METHOD=ssh)"
+      }
+
+      # 主函数：根据 GITHUB_AUTH_METHOD 选择认证方式
+      setup_github_auth() {
+        if [ "$#" -ne 3 ]; then echo "ERROR: setup_github_auth requires github_url, ref, operation"; exit 1; fi
+        
+        # 1. 统一先规范化 URL 为 HTTPS 格式，确保后续处理基准一致
+        local normalized_url
+        normalized_url="$(normalize_github_https_url "$1")"
+        
+        if [ "${GITHUB_AUTH_METHOD:-ssh}" = "ssh" ]; then
+          echo "使用 SSH 认证方式"
+          # 在 SSH 模式下，_setup_github_ssh_auth 内部会处理从 https -> git@ 的转换
+          _setup_github_ssh_auth "$normalized_url"
+        else
+          echo "使用 App Token 认证方式"
+          setup_github_app_auth "$normalized_url" "$2" "$3"
+        fi
+      }

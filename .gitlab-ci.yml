@@ -1,17 +1,17 @@
-
-stages:
-  - code_sync
-# 调试：打印 CI_PIPELINE_SOURCE 值
+stages: [code_sync]
 include:
-  # 1️⃣ 手动触发（web）或定时触发（schedule） => 用 pat_sync_form_github.yml
-  - project: 'tz-test/ci-templates'
-    file: '/mirror/pat_sync_form_github.yml'
-    rules:
-      - if: '$CI_PIPELINE_SOURCE == "web"'
-      - if: '$CI_PIPELINE_SOURCE == "schedule"'
-  # 2️⃣ 其他情况（push、merge_request_event、trigger等） => 默认用 specified_branch_to_github.yml
-  - project: 'tz-test/ci-templates'
-    file: '/mirror/specified_branch_to_github.yml'
-    rules:
-      - if: '$CI_PIPELINE_SOURCE != "web" && $CI_PIPELINE_SOURCE != "schedule"'
-     
+  - local: /mirror/specified_branch_to_github.yml
+
+specified_branch_to_github:
+  cache:
+    key: "rd298-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
+    paths: [.git/]
+
+observe_b02:
+  stage: code_sync
+  variables:
+    GIT_STRATEGY: none
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH'
+  script:
+    - 'printf "RD298_B02_VALUE=%s\n" "${SYNC_ALL_BRANCH_TO_GITHUB:-empty}"'

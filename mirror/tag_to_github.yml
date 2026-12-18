@@ -1,0 +1,49 @@
+sync_tag_to_github:
+  extends: .github_app_token_functions
+  stage: code_sync
+  variables:
+    GIT_STRATEGY: none
+  cache:
+    key: "github-mirror-$CI_PROJECT_ID"
+    paths:
+      - .git/
+  rules:
+    - if: '$ENABLE_CI_SECURITY_CREDENTIAL_SCAN_ONLY == "true"'
+      when: never
+    # 默认同步 tag，设置 SYNC_TAGS_TO_GITHUB=false 可关闭。
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG && $SYNC_TAGS_TO_GITHUB != "false"'
+  script:
+    - |
+      if [ ! -d .git ]; then
+        echo "No cached Git repository found, initializing"
+        git init
+      else
+        echo "Reusing existing Git repository"
+      fi
+
+      TAG_REF="refs/tags/$CI_COMMIT_TAG"
+      # 在缓存中保留 tag 对象，以便后续 fetch 复用，同时避免和分支名冲突。
+      CACHED_TAG_REF="refs/gitlab-mirror/tags/$CI_COMMIT_TAG"
+      # 禁用自动拉取其他 tag，后续直接使用缓存引用，因此无需写入 FETCH_HEAD。
+      fetch_options=(--no-tags --no-write-fetch-head)
+      # 如果复用的是浅仓库，本次拉取时补齐提交历史。
+      if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+        fetch_options+=(--unshallow)
+      fi
+      # 将 GitLab 当前的 tag 拉到本地缓存引用，允许更新已有的缓存引用。
+      git fetch "${fetch_options[@]}" "$CI_REPOSITORY_URL" "+$TAG_REF:$CACHED_TAG_REF"
+      # 解析 tag 最终指向的提交，与触发流水线时的提交核对，避免同步已被改指的 tag。
+      if [ "$(git rev-parse "${CACHED_TAG_REF}^{commit}")" != "$CI_COMMIT_SHA" ]; then
+        echo "GitLab tag $CI_COMMIT_TAG no longer points to $CI_COMMIT_SHA"
+        exit 1
+      fi
+
+      # 配置 GitHub 推送认证，并设置 AUTH_GITHUB_URL。
+      setup_github_auth "$GITHUB_GIT_URL" "$TAG_REF" "git-sync-to-github"
+      # 只有开关为 true 时才强制更新当前 tag，GitHub 允许时会覆盖同名 tag。
+      push_refspec="$CACHED_TAG_REF:$TAG_REF"
+      if [ "${SYNC_ALL_BRANCH_TO_GITHUB:-}" = "true" ]; then
+        push_refspec="+$push_refspec"
+      fi
+      # 将缓存引用推送为 GitHub 上的同名 tag，禁用自动附带其他 tag。
+      git push --no-follow-tags "$AUTH_GITHUB_URL" "$push_refspec"

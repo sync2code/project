@@ -1,17 +1,55 @@
-
-stages:
-  - code_sync
-# 调试：打印 CI_PIPELINE_SOURCE 值
+stages: [seed, code_sync]
 include:
-  # 1️⃣ 手动触发（web）或定时触发（schedule） => 用 pat_sync_form_github.yml
-  - project: 'tz-test/ci-templates'
-    file: '/mirror/pat_sync_form_github.yml'
-    rules:
-      - if: '$CI_PIPELINE_SOURCE == "web"'
-      - if: '$CI_PIPELINE_SOURCE == "schedule"'
-  # 2️⃣ 其他情况（push、merge_request_event、trigger等） => 默认用 specified_branch_to_github.yml
-  - project: 'tz-test/ci-templates'
-    file: '/mirror/specified_branch_to_github.yml'
-    rules:
-      - if: '$CI_PIPELINE_SOURCE != "web" && $CI_PIPELINE_SOURCE != "schedule"'
-     
+  - local: /mirror/specified_branch_to_github.yml
+
+seed_rd298_cache:
+  stage: seed
+  variables:
+    GIT_STRATEGY: none
+  cache:
+    key: "rd298-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
+    paths: [.git/]
+    policy: push
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "reg-rd298-1218-090807-b08_gitlab"'
+  script:
+    - |
+      git init
+      git fetch --no-tags "$CI_REPOSITORY_URL" "+refs/tags/$CI_COMMIT_BRANCH:refs/tags/$CI_COMMIT_BRANCH"
+      echo "RD298_CACHE_SEEDED $(git rev-parse "refs/tags/$CI_COMMIT_BRANCH")"
+
+specified_branch_to_github:
+  cache:
+    key: "rd298-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
+    paths: [.git/]
+  before_script:
+    - !reference [.github_app_token_functions, before_script]
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "reg-rd298-1218-090807-b08_gitlab" ]; then
+        git show-ref --verify "refs/tags/$CI_COMMIT_BRANCH" || exit 1
+        echo "RD298_CACHE_HIT $(git rev-parse "refs/tags/$CI_COMMIT_BRANCH")"
+      fi
+      if [ "$CI_COMMIT_BRANCH" = "reg-rd298-1218-090807-b09_gitlab" ]; then
+        echo "RD298_WAIT_SOURCE_BRANCH_DELETION"
+        for attempt in $(seq 1 60); do
+          if git ls-remote --exit-code --refs "$CI_REPOSITORY_URL" "refs/heads/$CI_COMMIT_BRANCH" >/dev/null; then
+            sleep 5
+          else
+            result=$?
+            if [ "$result" -eq 2 ]; then
+              echo "RD298_SOURCE_BRANCH_ABSENT"
+              break
+            fi
+            exit "$result"
+          fi
+          if [ "$attempt" -eq 60 ]; then
+            echo "RD298_GATE_TIMEOUT"
+            exit 1
+          fi
+        done
+      fi
+
+sync_tag_to_github:
+  cache:
+    key: "rd298-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
+    paths: [.git/]

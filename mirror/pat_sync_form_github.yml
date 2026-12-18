@@ -1,0 +1,110 @@
+include:
+  - project: 'poper-inc/ci-templates'
+    file: '/mirror/github_app_token_common.yml'
+
+variables:
+  GIT_STRATEGY: none
+
+cache:
+  key: "github-mirror-$CI_PROJECT_ID"
+  paths:
+    - .git/
+
+stages:
+  - code_sync
+
+sync_from_github:
+  extends: .github_app_token_functions
+  stage: code_sync
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+  script:
+    # 强制 GitLab 域名解析到指定 IP
+    #- 'echo "43.128.21.207 gitlab.fangchangkemao.com" | tee -a /etc/hosts'
+
+    # --- 如果 cache 中没有 .git，则初始化仓库 ---
+    - |
+      if [ ! -d .git ]; then
+        echo "📁 No cache found → Initializing new git repo"
+        git init
+      else
+        echo "📦 Found cached .git → Using cached repo"
+      fi
+
+    # --- 检查缓存 .git 完整性，损坏则重建 ---
+    - |
+      if [ -d .git ]; then
+        echo "🧪 Checking cached .git integrity..."
+        git fsck --full || {
+          echo "❌ Cached .git is corrupt → removing and re-initializing"
+          rm -rf .git
+          git init
+        }
+      fi
+
+    # 设置 Git 配置
+    - 'echo "🔧 Setting up Git config"'
+    - 'git config user.name "$GITLAB_USER_NAME"'
+    - 'git config user.email "$GITLAB_USER_EMAIL"'
+
+    - |
+      # 定义要从 GitHub 拉取的目标分支。
+      TARGET_BRANCH="${SYNC_BRANCH:-main}"
+      echo "🔄 Syncing branch: $TARGET_BRANCH"
+
+      # 根据 GITHUB_AUTH_METHOD 选择鉴权方式（默认 ssh，可设为 app_token）。
+      setup_github_auth "$GITHUB_GIT_URL" "$TARGET_BRANCH" "git-sync-from-github"
+
+
+    # 拉取 GitHub 代码
+    - 'echo "🌍 Fetching from GitHub"'
+    - 'git remote remove github || true'
+    - 'git remote add github "$AUTH_GITHUB_URL"'
+    - 'git remote set-branches github "$TARGET_BRANCH"'
+    - 'echo "🌍 Fetching from GitHub (incremental if cache exists)"'
+    - 'git fetch github "$TARGET_BRANCH" --tags'
+    - 'git reset --hard || true'   # 清掉缓存索引中的脏记录；首次运行 HEAD 为 unborn 时安全跳过
+    - 'git checkout -B "$TARGET_BRANCH" "github/$TARGET_BRANCH"'
+
+    # 设置 remote 为 PAT 方式
+    - 'echo "🔧 Constructing GitLab URL with PAT"'
+    - 'FINAL_URL="${GITLAB_URL_WITH_PAT/_GITLAB_USER_PAT_/$GITLAB_USER_PAT}"'
+    - 'git remote remove origin || true'
+    - 'git remote add origin "$FINAL_URL"'
+
+    # --- 判断 GitLab 分支是否存在 ---
+    #- 'echo "🔍 Checking if GitLab branch exists..."'
+    #- 'GITLAB_BRANCH_EXISTS=$(git ls-remote --heads origin "$TARGET_BRANCH" | wc -l)'
+    #- |
+    #  if [ "$GITLAB_BRANCH_EXISTS" -eq 0 ]; then
+    #    echo "⚠️ GitLab branch does NOT exist → force push"
+    #    PUSH_FORCE="--force"
+    #  else
+    #    echo "✅ GitLab branch exists → incremental push"
+    #    PUSH_FORCE=""
+    #  fi
+    #- 'echo "📦 Estimating Git push size..."'
+    #- 'git pack-objects --all --revs --stdout > push.pack'
+    #- 'ls -lh push.pack'
+    # 推送到 GitLab
+    - 'echo "🚀 Pushing to GitLab using PAT"'
+    - 'git push origin "$TARGET_BRANCH" --force'
+
+    # --- 校验同步结果 ---
+    - 'echo "🔍 Verifying synchronization result..."'
+    - 'GITHUB_COMMIT=$(git rev-parse github/$TARGET_BRANCH)'
+    - GITLAB_COMMIT=$(git ls-remote origin "$TARGET_BRANCH" | awk '{print $1}')
+    - 'echo "GitHub commit: $GITHUB_COMMIT"'
+    - 'echo "GitLab commit: $GITLAB_COMMIT"'
+    - |
+      if [ "$GITHUB_COMMIT" = "$GITLAB_COMMIT" ]; then
+        echo "✅ Sync verified: GitHub and GitLab commits match."
+      else
+        echo "❌ Sync failed: Commit mismatch!"
+        echo "GitHub: $GITHUB_COMMIT"
+        echo "GitLab: $GITLAB_COMMIT"
+        exit 1
+      fi
+    - 'echo "🎉 Sync from GitHub:$TARGET_BRANCH → GitLab:$TARGET_BRANCH complete!!"'

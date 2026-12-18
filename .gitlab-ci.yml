@@ -26,9 +26,7 @@ sync_to_github:
       when: never
     - if: '$ENABLE_CI_SECURITY_CREDENTIAL_SCAN_ONLY == "true"'
       when: never
-    - if: '$CI_COMMIT_REF_NAME == "reg-rd298-1218-104920-b10-staging"'
-    - if: '$CI_COMMIT_REF_NAME == "reg-rd298-1218-104920-b11-staging"'
-    - if: '$CI_COMMIT_REF_NAME == "reg-rd298-1218-104920-b12-staging"'
+    - if: '$CI_COMMIT_REF_NAME == "reg-rd298-1218-104920-b10-control-staging"'
   cache:
     key: "rd298-fixed-branch-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
     paths: [.git/refs/tags/]
@@ -64,3 +62,7 @@ sync_tag_to_github:
   cache:
     key: "rd298-fixed-tag-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
     paths: [.git/]
+
+workflow:
+  auto_cancel:
+    on_new_commit: none

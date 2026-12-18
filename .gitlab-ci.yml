@@ -1,7 +1,8 @@
 stages: [code_sync]
 include:
-  - local: /mirror/github_sync_ssh.yml
+  - local: /mirror/specified_branch_to_github.yml
 
-sync_to_github:
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "reg-rd298-1218-095106-b03_gitlab"'
+specified_branch_to_github:
+  cache:
+    key: "rd298-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
+    paths: [.git/]

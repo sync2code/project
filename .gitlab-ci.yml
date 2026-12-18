@@ -1,17 +1,7 @@
 stages: [code_sync]
 include:
-  - local: /mirror/specified_branch_to_github.yml
+  - local: /mirror/github_sync_ssh.yml
 
-specified_branch_to_github:
-  cache:
-    key: "rd298-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
-    paths: [.git/]
-
-observe_b02:
-  stage: code_sync
-  variables:
-    GIT_STRATEGY: none
+sync_to_github:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH'
-  script:
-    - 'printf "RD298_B02_VALUE=%s\n" "${SYNC_ALL_BRANCH_TO_GITHUB:-empty}"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "reg-rd298-1218-095106-b03_gitlab"'

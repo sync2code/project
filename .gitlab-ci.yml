@@ -1,17 +1,66 @@
-
-stages:
-  - code_sync
-# 调试：打印 CI_PIPELINE_SOURCE 值
+stages: [seed, code_sync]
 include:
-  # 1️⃣ 手动触发（web）或定时触发（schedule） => 用 pat_sync_form_github.yml
-  - project: 'tz-test/ci-templates'
-    file: '/mirror/pat_sync_form_github.yml'
-    rules:
-      - if: '$CI_PIPELINE_SOURCE == "web"'
-      - if: '$CI_PIPELINE_SOURCE == "schedule"'
-  # 2️⃣ 其他情况（push、merge_request_event、trigger等） => 默认用 specified_branch_to_github.yml
-  - project: 'tz-test/ci-templates'
-    file: '/mirror/specified_branch_to_github.yml'
-    rules:
-      - if: '$CI_PIPELINE_SOURCE != "web" && $CI_PIPELINE_SOURCE != "schedule"'
-     
+  - local: /mirror/github_sync_ssh.yml
+
+seed_b11_tag:
+  stage: seed
+  variables:
+    GIT_STRATEGY: none
+  cache:
+    key: "rd298-fixed-branch-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
+    paths: [.git/refs/tags/]
+    policy: push
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "reg-rd298-1218-104920-b11-staging"'
+  script:
+    - |
+      git init
+      git fetch --no-tags "$CI_REPOSITORY_URL" "+refs/tags/$CI_COMMIT_BRANCH:refs/tags/$CI_COMMIT_BRANCH"
+      echo "RD298_B11_PREPARED $(git rev-parse "refs/tags/$CI_COMMIT_BRANCH")"
+
+sync_to_github:
+  variables:
+    GIT_FETCH_EXTRA_FLAGS: "--no-tags"
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - if: '$ENABLE_CI_SECURITY_CREDENTIAL_SCAN_ONLY == "true"'
+      when: never
+    - if: '$CI_COMMIT_REF_NAME == "reg-rd298-1218-104920-b10-staging"'
+    - if: '$CI_COMMIT_REF_NAME == "reg-rd298-1218-104920-b11-staging"'
+    - if: '$CI_COMMIT_REF_NAME == "reg-rd298-1218-104920-b12-staging"'
+  cache:
+    key: "rd298-fixed-branch-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
+    paths: [.git/refs/tags/]
+    policy: pull
+  before_script:
+    - !reference [.github_app_token_functions, before_script]
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "reg-rd298-1218-104920-b11-staging" ]; then
+        git show-ref --verify "refs/tags/$CI_COMMIT_BRANCH" || exit 1
+        echo "RD298_B11_LOCAL_TAG $(git rev-parse "refs/tags/$CI_COMMIT_BRANCH")"
+      fi
+      if [ "$CI_COMMIT_BRANCH" = "reg-rd298-1218-104920-b12-staging" ]; then
+        echo "RD298_B12_WAIT"
+        for attempt in $(seq 1 55); do
+          if git ls-remote --exit-code --refs "$CI_REPOSITORY_URL" "refs/heads/$CI_COMMIT_BRANCH" >/dev/null; then
+            sleep 5
+          else
+            result=$?
+            if [ "$result" -eq 2 ]; then
+              echo "RD298_B12_SOURCE_ABSENT"
+              break
+            fi
+            exit "$result"
+          fi
+          if [ "$attempt" -eq 55 ]; then
+            echo "RD298_B12_GATE_TIMEOUT"
+            exit 1
+          fi
+        done
+      fi
+
+sync_tag_to_github:
+  cache:
+    key: "rd298-fixed-tag-$CI_PROJECT_ID-$CI_COMMIT_REF_SLUG"
+    paths: [.git/]

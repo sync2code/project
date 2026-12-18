@@ -1,0 +1,103 @@
+include:
+  - local: '/mirror/github_app_token_common.yml'
+  - local: '/mirror/tag_to_github.yml'
+
+ci_security_credential_scan:
+  stage: code_sync
+  # image: fanch-image.tencentcloudcr.com/cloud-studio/custom:img-ubuntu-git-2204-v3
+  script:
+    # - 'curl -fsSL "https://cloud-studio-staging-1303255785.cos.ap-hongkong.myqcloud.com/shell/ci_security_credential_scan_entry.sh" -o /tmp/ci_security_credential_scan_entry.sh'
+    # - 'chmod +x /tmp/ci_security_credential_scan_entry.sh'
+    # - 'bash /tmp/ci_security_credential_scan_entry.sh'
+    - 'bash /opt/ci-security-scripts/ci_security_credential_scan_entry.sh'
+  rules:
+    - if: '$ENABLE_CI_SECURITY_CREDENTIAL_SCAN_ONLY == "true"'
+      when: always
+    - when: never
+
+
+github_copilot_code_review:
+  # Copilot 代码审查与现有同步任务共用 code_sync 阶段。
+  stage: code_sync
+  # 同一 MR 的多个 Pipeline 串行执行，避免并发任务同时发布重复评论。
+  resource_group: "github-copilot-review-$CI_PROJECT_ID-$CI_MERGE_REQUEST_IID"
+  variables:
+    # 单次发送给 Copilot 的 diff 最大字节数，防止超过模型上下文限制。
+    COPILOT_REVIEW_CHUNK_BYTES: "60000"
+    # 可设为 auto，或设置为当前 Copilot CLI 支持的具体模型标识。
+    COPILOT_REVIEW_MODEL: "auto"
+    # 是否将 Copilot 原始响应输出到 CI 日志；仅建议排查问题时临时开启。
+    COPILOT_REVIEW_LOG_RAW_RESPONSE: "false"
+  rules:
+    # 仅在显式开启 Copilot 代码审查时执行。
+    - if: '$ENABLE_GITHUB_COPILOT_CODE_REVIEW != "true"'
+      when: never
+    # 仅凭证扫描模式下不执行代码审查。
+    - if: '$ENABLE_CI_SECURITY_CREDENTIAL_SCAN_ONLY == "true"'
+      when: never
+    # 只在 Merge Request Pipeline 中执行。
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: always
+    - when: never
+  script:
+    # 执行挂载到 CI 容器中的审查脚本。
+    - 'bash /opt/github-copilot-code-review/github_copilot_code_review.sh'
+
+sync_to_github:
+  extends: .github_app_token_functions
+  stage: code_sync
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - if: '$ENABLE_CI_SECURITY_CREDENTIAL_SCAN_ONLY == "true"'
+      when: never
+    - if: '$CI_COMMIT_REF_NAME == "main"'
+    - if: '$CI_COMMIT_REF_NAME == "master"'
+    - if: '$CI_COMMIT_REF_NAME == "staging"'
+  script:
+    - |
+      # 根据 GITHUB_AUTH_METHOD 选择鉴权方式（默认 ssh，可设为 app_token）。
+      setup_github_auth "$GITHUB_GIT_URL" "$CI_COMMIT_REF_NAME" "git-sync-to-github"
+
+    # 配置Git用户信息
+    - git config  user.name "$GITLAB_USER_NAME"
+    - git config  user.email "$GITLAB_USER_EMAIL"
+    
+    # 安全地添加GitHub远程仓库
+    - |
+      if ! git remote | grep -q "^github$"; then
+        git remote add github "$AUTH_GITHUB_URL"
+      else
+        git remote set-url github "$AUTH_GITHUB_URL"
+      fi
+    
+    # 拉取 GitLab 目标分支，并基于远端分支提交检出本地分支。
+    - 'git fetch --no-tags origin "+refs/heads/$CI_COMMIT_REF_NAME:refs/remotes/origin/$CI_COMMIT_REF_NAME"'
+    - 'git checkout -B "$CI_COMMIT_REF_NAME" "refs/remotes/origin/$CI_COMMIT_REF_NAME"'
+
+    # 推送到 GitHub
+    - 'git push --no-follow-tags github "refs/heads/$CI_COMMIT_REF_NAME:refs/heads/$CI_COMMIT_REF_NAME"'
+
+    # 验证推送结果
+    - echo "=== Verification ==="
+    - 'git fetch --no-tags github "+refs/heads/$CI_COMMIT_REF_NAME:refs/remotes/github/$CI_COMMIT_REF_NAME"'
+    - 'echo "Local HEAD:" && git rev-parse HEAD'
+    - 'echo "GitHub HEAD:" && git rev-parse "refs/remotes/github/$CI_COMMIT_REF_NAME"'
+    - |
+      if [ "$(git rev-parse HEAD)" = "$(git rev-parse "refs/remotes/github/$CI_COMMIT_REF_NAME")" ]; then
+        echo "✅ Sync successful: Local and GitHub are in sync！"
+      else
+        echo "❌ Sync failed: Local and GitHub are out of sync！"
+        exit 1
+      fi
+
+security:dependency_scan:
+  stage: code_sync
+  script:
+    - 'bash /opt/scripts/security_scan_entry.sh'
+  rules:
+    - if: '$ENABLE_CI_SECURITY_CREDENTIAL_SCAN_ONLY == "true"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: always
+    - when: never
